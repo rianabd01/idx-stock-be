@@ -1,25 +1,172 @@
-from typing import Any
-
+import json
+from datetime import datetime
+from typing import Any, Optional
 from psycopg import Connection
 
 
-def latest_articles(conn: Connection, limit: int = 20) -> list[dict[str, Any]]:
+def get_news_articles(
+    conn: Connection,
+    limit: int = 50,
+    offset: int = 0,
+    q: Optional[str] = None,
+    ticker: Optional[str] = None,
+    sentiment: Optional[str] = None,
+    sector: Optional[str] = None,
+) -> tuple[list[dict[str, Any]], int]:
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            select
+        # Build dynamic WHERE clause
+        conditions = []
+        params: list[Any] = []
+
+        if q and q.strip():
+            query_str = f"%{q.strip()}%"
+            conditions.append(
+                """(
+                    a.title ILIKE %s 
+                    OR a.summary ILIKE %s 
+                    OR a.content ILIKE %s
+                    OR ait.ticker ILIKE %s
+                    OR cp.company_name ILIKE %s
+                    OR ait.reasoning ILIKE %s
+                )"""
+            )
+            params.extend([query_str, query_str, query_str, query_str, query_str, query_str])
+
+        if ticker and ticker.strip():
+            conditions.append("lower(ait.ticker) = lower(%s)")
+            params.append(ticker.strip())
+
+        if sentiment and sentiment.strip() and sentiment.lower() != "all":
+            sent = sentiment.strip().lower()
+            # Map sentiment terms
+            if sent in ("bullish", "positive"):
+                conditions.append("lower(ait.impact_type) IN ('positive', 'bullish')")
+            elif sent in ("bearish", "negative"):
+                conditions.append("lower(ait.impact_type) IN ('negative', 'bearish')")
+            elif sent in ("neutral",):
+                conditions.append("lower(ait.impact_type) NOT IN ('positive', 'bullish', 'negative', 'bearish')")
+
+        if sector and sector.strip() and sector.lower() != "all":
+            conditions.append("cp.sector ILIKE %s")
+            params.append(f"%{sector.strip()}%")
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        # Query matching articles and aggregate tickers
+        sql = f"""
+            SELECT 
                 a.id,
                 s.name as source_name,
                 a.url,
                 a.title,
                 a.summary,
-                a.published_at::text,
-                a.scraped_at::text
-            from news_articles a
-            join news_sources s on s.id = a.source_id
-            order by coalesce(a.published_at, a.scraped_at) desc
-            limit %s
-            """,
-            (limit,),
+                a.content,
+                a.published_at,
+                a.scraped_at,
+                aia.id as analysis_id,
+                aia.relevance,
+                aia.confidence as analysis_confidence,
+                aia.reasoning as analysis_reasoning,
+                COALESCE(
+                    json_agg(
+                        json_build_object(
+                            'id', ait.id,
+                            'ticker', ait.ticker,
+                            'name', COALESCE(cp.company_name, ait.ticker),
+                            'sector', cp.sector,
+                            'subsector', cp.subsector,
+                            'impact_type', ait.impact_type,
+                            'confidence', ait.confidence,
+                            'reasoning', ait.reasoning,
+                            'source', ait.source,
+                            'has_network_node', (nn.id IS NOT NULL)
+                        )
+                    ) FILTER (WHERE ait.id IS NOT NULL),
+                    '[]'::json
+                ) as impacted_tickers
+            FROM news_articles a
+            JOIN news_sources s ON s.id = a.source_id
+            LEFT JOIN article_impact_analysis aia ON aia.article_id = a.id
+            LEFT JOIN article_impact_tickers ait ON ait.article_id = a.id
+            LEFT JOIN company_profiles cp ON cp.ticker = ait.ticker
+            LEFT JOIN network_nodes nn ON (nn.id = 'COMPANY:' || ait.ticker OR nn.label = ait.ticker)
+            {where_clause}
+            GROUP BY a.id, s.name, aia.id
+            ORDER BY COALESCE(a.published_at, a.scraped_at) DESC
+            LIMIT %s OFFSET %s;
+        """
+        exec_params = params + [limit, offset]
+        cur.execute(sql, exec_params)
+        rows = cur.fetchall()
+
+        articles = []
+        for r in rows:
+            raw_tickers = r["impacted_tickers"] or []
+            if isinstance(raw_tickers, str):
+                try:
+                    raw_tickers = json.loads(raw_tickers)
+                except Exception:
+                    raw_tickers = []
+
+            impacted_tickers = []
+            for t in raw_tickers:
+                sym = t.get("ticker", "").upper()
+                imp_type = t.get("impact_type", "neutral").lower()
+                sentiment_val = "bullish" if imp_type == "positive" else "bearish" if imp_type == "negative" else "neutral"
+
+                impacted_tickers.append({
+                    "ticker": sym,
+                    "name": t.get("name") or sym,
+                    "sector": t.get("sector"),
+                    "subsector": t.get("subsector"),
+                    "sentiment": sentiment_val,
+                    "confidence": float(t.get("confidence") or 0),
+                    "impactReason": t.get("reasoning") or "",
+                    "source": t.get("source") or "ai",
+                    "hasNetworkNode": bool(t.get("has_network_node")),
+                })
+
+            pub_dt = r["published_at"] or r["scraped_at"]
+            pub_str = pub_dt.strftime("%d %b %Y, %H:%M WIB") if isinstance(pub_dt, datetime) else str(pub_dt or "")
+
+            # Overall sentiment from impacted tickers
+            if any(t["sentiment"] == "bullish" for t in impacted_tickers):
+                overall_sentiment = "bullish"
+            elif any(t["sentiment"] == "bearish" for t in impacted_tickers):
+                overall_sentiment = "bearish"
+            else:
+                overall_sentiment = "neutral"
+
+            articles.append({
+                "id": str(r["id"]),
+                "title": r["title"],
+                "summary": r["summary"] or "",
+                "content": r["content"] or "",
+                "source": r["source_name"],
+                "url": r["url"],
+                "publishedAt": pub_str,
+                "relevance": r["relevance"] or "relevant",
+                "overallSentiment": overall_sentiment,
+                "impactedTickers": impacted_tickers,
+            })
+
+        return articles, len(articles)
+
+
+def get_available_sectors(conn: Connection) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT cp.sector
+            FROM article_impact_tickers ait
+            JOIN company_profiles cp ON cp.ticker = ait.ticker
+            WHERE cp.sector IS NOT NULL AND cp.sector != '-'
+            ORDER BY cp.sector;
+            """
         )
-        return list(cur.fetchall())
+        return [r["sector"] for r in cur.fetchall()]
+
+
+def latest_articles(conn: Connection, limit: int = 20) -> list[dict[str, Any]]:
+    articles, _ = get_news_articles(conn, limit=limit)
+    return articles

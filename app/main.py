@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import CORS_ORIGINS
-from app.routers import analytics, network, news
+from app.routers import analytics, auth, network, news
 
 app = FastAPI(title="IDX Stock Backend")
 app.add_middleware(
@@ -20,5 +20,6 @@ def health():
 
 
 app.include_router(analytics.router)
+app.include_router(auth.router)
 app.include_router(news.router)
 app.include_router(network.router)

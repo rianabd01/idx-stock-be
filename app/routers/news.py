@@ -1,12 +1,42 @@
+from typing import Optional
 from fastapi import APIRouter, Query
 
 from app.core.db import get_connection
-from app.repositories.news_repository import latest_articles
+from app.repositories.news_repository import get_available_sectors, get_news_articles
 
-router = APIRouter()
+router = APIRouter(prefix="/news", tags=["news"])
 
 
-@router.get("/news/latest")
+@router.get("/articles")
+def get_articles_feed(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    q: Optional[str] = Query(default=None),
+    ticker: Optional[str] = Query(default=None),
+    sentiment: Optional[str] = Query(default=None),
+    sector: Optional[str] = Query(default=None),
+):
+    with get_connection() as conn:
+        articles, total = get_news_articles(
+            conn,
+            limit=limit,
+            offset=offset,
+            q=q,
+            ticker=ticker,
+            sentiment=sentiment,
+            sector=sector,
+        )
+        available_sectors = get_available_sectors(conn)
+        return {
+            "ok": True,
+            "total": total,
+            "sectors": available_sectors,
+            "articles": articles,
+        }
+
+
+@router.get("/latest")
 def get_latest_news(limit: int = Query(default=20, ge=1, le=100)):
     with get_connection() as conn:
-        return latest_articles(conn, limit)
+        articles, _ = get_news_articles(conn, limit=limit)
+        return articles
