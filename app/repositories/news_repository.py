@@ -6,12 +6,14 @@ from psycopg import Connection
 
 def get_news_articles(
     conn: Connection,
-    limit: int = 50,
+    limit: int = 15,
     offset: int = 0,
     q: Optional[str] = None,
     ticker: Optional[str] = None,
     sentiment: Optional[str] = None,
     sector: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], int]:
     with conn.cursor() as cur:
         # Build dynamic WHERE clause
@@ -19,7 +21,7 @@ def get_news_articles(
         params: list[Any] = []
 
         if q and q.strip():
-            query_str = f"%{q.strip()}%"
+            query_str = f"%{q.strip()}%";
             conditions.append(
                 """(
                     a.title ILIKE %s 
@@ -50,12 +52,21 @@ def get_news_articles(
             conditions.append("cp.sector ILIKE %s")
             params.append(f"%{sector.strip()}%")
 
+        if date_from and date_from.strip():
+            conditions.append("COALESCE(a.published_at, a.scraped_at) >= %s::timestamptz")
+            params.append(f"{date_from.strip()} 00:00:00+07:00")
+
+        if date_to and date_to.strip():
+            conditions.append("COALESCE(a.published_at, a.scraped_at) <= %s::timestamptz")
+            params.append(f"{date_to.strip()} 23:59:59.999999+07:00")
+
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         # Query matching articles and aggregate tickers
         sql = f"""
             SELECT 
                 a.id,
+                COUNT(*) OVER() as full_count,
                 s.name as source_name,
                 a.url,
                 a.title,
@@ -98,6 +109,22 @@ def get_news_articles(
         exec_params = params + [limit, offset]
         cur.execute(sql, exec_params)
         rows = cur.fetchall()
+
+        total_count = int(rows[0]["full_count"]) if rows else 0
+
+        # If beyond offset but conditions exist, get accurate total count
+        if not rows and offset > 0:
+            count_sql = f"""
+                SELECT COUNT(DISTINCT a.id) as total_count
+                FROM news_articles a
+                JOIN news_sources s ON s.id = a.source_id
+                LEFT JOIN article_impact_tickers ait ON ait.article_id = a.id
+                LEFT JOIN company_profiles cp ON cp.ticker = ait.ticker
+                {where_clause};
+            """
+            cur.execute(count_sql, params)
+            cnt_row = cur.fetchone()
+            total_count = int(cnt_row["total_count"]) if cnt_row else 0
 
         articles = []
         for r in rows:
@@ -150,7 +177,7 @@ def get_news_articles(
                 "impactedTickers": impacted_tickers,
             })
 
-        return articles, len(articles)
+        return articles, total_count
 
 
 def get_available_sectors(conn: Connection) -> list[str]:
