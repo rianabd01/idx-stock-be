@@ -1,7 +1,8 @@
+from datetime import datetime, timedelta, timezone
 import json
-from datetime import datetime
 from typing import Any, Optional
 from psycopg import Connection
+
 
 
 def get_news_articles(
@@ -154,7 +155,12 @@ def get_news_articles(
                 })
 
             pub_dt = r["published_at"] or r["scraped_at"]
-            pub_str = pub_dt.strftime("%d %b %Y, %H:%M WIB") if isinstance(pub_dt, datetime) else str(pub_dt or "")
+            if isinstance(pub_dt, datetime):
+                if pub_dt.tzinfo is None:
+                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                pub_str = pub_dt.astimezone(timezone(timedelta(hours=7))).strftime("%d %b %Y, %H:%M WIB")
+            else:
+                pub_str = str(pub_dt or "")
 
             # Overall sentiment from impacted tickers
             if any(t["sentiment"] == "bullish" for t in impacted_tickers):
