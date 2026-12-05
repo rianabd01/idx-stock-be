@@ -256,6 +256,12 @@ def get_news_articles(
             else:
                 overall_sentiment = "neutral"
 
+            relevance = (
+                r["relevance"]
+                if r["analysis_id"] is not None and r["relevance"]
+                else "pending"
+            )
+
             articles.append(
                 {
                     "id": str(r["id"]),
@@ -265,7 +271,8 @@ def get_news_articles(
                     "source": r["source_name"],
                     "url": r["url"],
                     "publishedAt": pub_str,
-                    "relevance": r["relevance"] or "relevant",
+                    "relevance": relevance,
+                    "analysisReasoning": r["analysis_reasoning"] or "",
                     "overallSentiment": overall_sentiment,
                     "impactedTickers": impacted_tickers,
                 }

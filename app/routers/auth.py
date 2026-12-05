@@ -1,5 +1,4 @@
-from typing import Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.db import get_connection
@@ -24,16 +23,70 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 COOKIE_MAX_AGE_SECONDS = 7 * 24 * 3600  # 7 days
 
 
-def set_auth_cookies(response: Response, session_token: str) -> None:
+def is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    if forwarded_proto:
+        return forwarded_proto.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https"
+
+
+def cookie_security_params(request: Request) -> dict[str, object]:
+    if is_https_request(request):
+        return {"samesite": "none", "secure": True}
+    return {"samesite": "lax", "secure": False}
+
+
+def extract_session_token(request: Request) -> str | None:
+    session_token = request.cookies.get("session_id") or request.cookies.get(
+        "access_token"
+    )
+    if session_token:
+        return session_token
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header.replace("Bearer ", "", 1).strip() or None
+    return None
+
+
+def set_auth_cookies(response: Response, session_token: str, request: Request) -> None:
+    security_params = cookie_security_params(request)
+
+
+def is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    if forwarded_proto:
+        return forwarded_proto.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https" or request.scope.get("scheme") == "https"
+
+
+def cookie_security_params(request: Request) -> dict[str, object]:
+    if is_https_request(request):
+        return {"samesite": "none", "secure": True}
+    return {"samesite": "lax", "secure": False}
+
+
+def extract_session_token(request: Request) -> str | None:
+    session_token = request.cookies.get("session_id") or request.cookies.get(
+        "access_token"
+    )
+    if session_token:
+        return session_token
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header.replace("Bearer ", "", 1).strip() or None
+    return None
+
+
+def set_auth_cookies(response: Response, session_token: str, request: Request) -> None:
+    security_params = cookie_security_params(request)
     # Set session_id cookie
     response.set_cookie(
         key="session_id",
         value=session_token,
         max_age=COOKIE_MAX_AGE_SECONDS,
         httponly=True,
-        samesite="lax",
-        secure=False,
         path="/",
+        **security_params,
     )
     # Also set access_token cookie for fallback
     response.set_cookie(
@@ -41,15 +94,17 @@ def set_auth_cookies(response: Response, session_token: str) -> None:
         value=session_token,
         max_age=COOKIE_MAX_AGE_SECONDS,
         httponly=True,
-        samesite="lax",
-        secure=False,
         path="/",
+        **security_params,
     )
 
 
-def clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie(key="session_id", path="/")
-    response.delete_cookie(key="access_token", path="/")
+def clear_auth_cookies(response: Response, request: Request) -> None:
+    security_params = cookie_security_params(request)
+    response.delete_cookie(key="session_id", httponly=True, path="/", **security_params)
+    response.delete_cookie(
+        key="access_token", httponly=True, path="/", **security_params
+    )
 
 
 class GoogleAuthRequest(BaseModel):
@@ -84,16 +139,13 @@ def get_current_user_profile(user_payload: dict = Depends(require_authenticated_
             "auth_provider": user_payload.get("auth_provider", "email"),
             "has_password": bool(user_payload.get("has_password", True)),
         },
+        "token": user_payload.get("session_token"),
     }
 
 
 @router.post("/logout")
 def logout_user(request: Request, response: Response):
-    session_token = request.cookies.get("session_id") or request.cookies.get("access_token")
-    if not session_token:
-        auth_header = request.headers.get("authorization", "")
-        if auth_header.startswith("Bearer "):
-            session_token = auth_header.replace("Bearer ", "").strip()
+    session_token = extract_session_token(request)
 
     if session_token:
         try:
@@ -102,7 +154,7 @@ def logout_user(request: Request, response: Response):
         except Exception:
             pass
 
-    clear_auth_cookies(response)
+    clear_auth_cookies(response, request)
     return {"ok": True, "message": "Sesi berhasil dicabut dan logout berhasil."}
 
 
@@ -133,7 +185,7 @@ def login_with_email_password(
         client_ip = request.client.host if request.client else None
         session_token = create_user_session(conn, user["id"], user_agent, client_ip)
 
-        set_auth_cookies(response, session_token)
+        set_auth_cookies(response, session_token, request)
 
         return {
             "ok": True,
@@ -177,7 +229,7 @@ def verify_google_token(
         client_ip = request.client.host if request.client else None
         session_token = create_user_session(conn, user["id"], user_agent, client_ip)
 
-        set_auth_cookies(response, session_token)
+        set_auth_cookies(response, session_token, request)
 
         return {
             "ok": True,
@@ -253,8 +305,10 @@ def update_user_password(payload: ChangePasswordRequest, request: Request):
         try:
             updated_user = change_user_password(conn, email, current_pwd, new_pwd)
             # Revoke other sessions on password change for security
-            current_token = request.cookies.get("session_id") or request.cookies.get("access_token")
-            revoke_all_sessions_for_user(conn, updated_user["id"], except_token=current_token)
+            current_token = extract_session_tokenextract_session_token(request)
+            revoke_all_sessions_for_user(
+                conn, updated_user["id"], except_token=current_token
+            )
 
             return {
                 "ok": True,
