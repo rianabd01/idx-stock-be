@@ -31,6 +31,7 @@ def get_news_articles(
     ticker: Optional[str] = None,
     sentiment: Optional[str] = None,
     sector: Optional[str] = None,
+    relevance: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], int, Optional[str]]:
@@ -72,6 +73,24 @@ def get_news_articles(
         if sector and sector.strip() and sector.lower() != "all":
             conditions.append("cp.sector ILIKE %s")
             params.append(f"%{sector.strip()}%")
+
+        if relevance and relevance.strip() and relevance.strip().lower() != "all":
+            rel = relevance.strip().lower()
+            if rel == "relevant":
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM article_impact_analysis aia_f WHERE aia_f.article_id = a.id AND aia_f.relevance = 'relevant')"
+                )
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM article_impact_tickers ait_f WHERE ait_f.article_id = a.id)"
+                )
+            elif rel == "not_relevant":
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM article_impact_analysis aia_f WHERE aia_f.article_id = a.id AND aia_f.relevance = 'not_relevant')"
+                )
+            elif rel == "pending":
+                conditions.append(
+                    "NOT EXISTS (SELECT 1 FROM article_impact_analysis aia_f WHERE aia_f.article_id = a.id)"
+                )
 
         if date_from and date_from.strip():
             conditions.append(

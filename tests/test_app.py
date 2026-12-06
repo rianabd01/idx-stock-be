@@ -143,6 +143,56 @@ def test_get_news_articles_distinguishes_pending_and_not_relevant():
     assert articles[1]["analysisReasoning"] == ""
 
 
+def test_get_news_articles_relevance_filter_and_route(monkeypatch):
+    executed_sqls = []
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            executed_sqls.append(sql)
+
+        def fetchone(self):
+            return {"total_count": 0}
+
+        def fetchall(self):
+            return []
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    get_news_articles(FakeConn(), limit=10, relevance="relevant")
+    assert len(executed_sqls) == 2
+    for sql in executed_sqls:
+        assert "aia_f.relevance = 'relevant'" in sql
+        assert "article_impact_tickers ait_f" in sql
+
+    captured = {}
+
+    def fake_get_news_articles(conn, **kwargs):
+        captured.update(kwargs)
+        return [], 0, None
+
+    monkeypatch.setattr(news, "get_connection", lambda: FakeConn())
+    monkeypatch.setattr(news, "get_news_articles", fake_get_news_articles)
+    monkeypatch.setattr(news, "get_available_sectors", lambda conn: [])
+
+    resp = client.get("/news/articles?relevance=relevant")
+    assert resp.status_code == 200
+    assert captured["relevance"] == "relevant"
+
+
 def _make_request(
     scheme: str = "http", headers: list[tuple[bytes, bytes]] | None = None
 ) -> Request:

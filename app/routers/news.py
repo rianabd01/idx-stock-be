@@ -17,6 +17,7 @@ def get_articles_feed(
     ticker: Optional[str] = Query(default=None),
     sentiment: Optional[str] = Query(default=None),
     sector: Optional[str] = Query(default=None),
+    relevance: Optional[str] = Query(default=None),
     date_from: Optional[str] = Query(default=None),
     date_to: Optional[str] = Query(default=None),
 ):
@@ -30,6 +31,7 @@ def get_articles_feed(
             ticker=ticker,
             sentiment=sentiment,
             sector=sector,
+            relevance=relevance,
             date_from=date_from,
             date_to=date_to,
         )
